@@ -12,6 +12,8 @@ import {
   lookupFingerprint,
   processAcoustIDTagging, // Now that it has more logic, we might want to test it
   writeAcoustIDTags,
+  readAcoustIDTags,
+  showAcoustIDTags,
 } from "./acoustid.ts"; // Adjust path as necessary
 import { parse as parsePath } from "std/path/mod.ts";
 
@@ -599,6 +601,186 @@ Deno.test("Acoustid Tests", async (t) => {
 
       consoleWarnStub.restore();
       resetWriteStubsAndMocks();
+    });
+  });
+
+  await t.step("readAcoustIDTags", async (tInner) => {
+    await tInner.step("should return tags when found", async () => {
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: JSON.stringify({
+          format: {
+            tags: {
+              ACOUSTID_FINGERPRINT: "testfingerprint123",
+              ACOUSTID_ID: "testid456",
+            },
+          },
+        }),
+      });
+      
+      const result = await readAcoustIDTags("test.mp3");
+      assertEquals(result, {
+        fingerprint: "testfingerprint123",
+        id: "testid456",
+      });
+    });
+
+    await tInner.step("should return null when no tags found", async () => {
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: JSON.stringify({ format: {} }),
+      });
+      
+      const result = await readAcoustIDTags("test.mp3");
+      assertEquals(result, null);
+    });
+
+    await tInner.step("should return null on ffprobe error", async () => {
+      MockDenoCommand.addMock("ffprobe", {
+        code: 1,
+        stderr: "File not found",
+      });
+      
+      const result = await readAcoustIDTags("test.mp3");
+      assertEquals(result, null);
+    });
+  });
+
+  await t.step("showAcoustIDTags", async (tInner) => {
+    let statStub: any;
+
+    const setupStatStubs = () => {
+      statStub = stub(Deno, "stat", returnsNext([
+        Promise.resolve({ isFile: true } as Deno.FileInfo),
+      ]));
+    };
+
+    const resetStatStubs = () => {
+      statStub?.restore();
+    };
+
+    await tInner.step("should display tags when found", async () => {
+      setupStatStubs();
+      const consoleLogStub = stub(console, "log");
+      
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: JSON.stringify({
+          format: {
+            tags: {
+              ACOUSTID_FINGERPRINT: "verylongfingerprint1234567890abcdefghijklmnopqrstuvwxyz1234567890",
+              ACOUSTID_ID: "testid789",
+            },
+          },
+        }),
+      });
+      
+      const result = await showAcoustIDTags("test.mp3", false);
+      assertEquals(result, "shown");
+      
+      // Verify console output
+      assert(consoleLogStub.calls.some(call => 
+        call.args[0].includes("AcoustID tags found:")
+      ));
+      assert(consoleLogStub.calls.some(call => 
+        call.args[0].includes("ACOUSTID_ID: testid789")
+      ));
+      
+      consoleLogStub.restore();
+      resetStatStubs();
+    });
+
+    await tInner.step("should handle no tags gracefully", async () => {
+      setupStatStubs();
+      const consoleLogStub = stub(console, "log");
+      
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: JSON.stringify({ format: {} }),
+      });
+      
+      const result = await showAcoustIDTags("test.mp3", false);
+      assertEquals(result, "shown");
+      
+      assert(consoleLogStub.calls.some(call => 
+        call.args[0].includes("No AcoustID tags found.")
+      ));
+      
+      consoleLogStub.restore();
+      resetStatStubs();
+    });
+  });
+
+  await t.step("processAcoustIDTagging with dry-run", async (tInner) => {
+    let statStub: any;
+
+    const setupStatStubs = () => {
+      statStub = stub(Deno, "stat", returnsNext([
+        Promise.resolve({ isFile: true } as Deno.FileInfo),
+      ]));
+    };
+
+    const resetStatStubs = () => {
+      statStub?.restore();
+    };
+
+    await tInner.step("should perform dry run without writing files", async () => {
+      setupStatStubs();
+      const consoleLogStub = stub(console, "log");
+      
+      // Mock existing tags check
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: JSON.stringify({ format: {} }), // No existing tags
+      });
+      
+      // Mock fingerprint generation
+      MockDenoCommand.addMock("fpcalc", {
+        code: 0,
+        stdout: "FINGERPRINT=mockfingerprint123",
+      });
+      
+      // Mock duration check
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout: "120.5",
+      });
+      
+      // Mock API lookup
+      global.fetch = stub(
+        globalThis,
+        "fetch",
+        returnsNext([
+          Promise.resolve(
+            new Response(JSON.stringify({
+              status: "ok",
+              results: [{ id: "dryrunid123" }],
+            })),
+          ),
+        ]),
+      ) as any;
+      
+      const result = await processAcoustIDTagging(
+        "test.mp3",
+        "testapikey",
+        false,
+        false,
+        true, // dry-run enabled
+      );
+      
+      assertEquals(result, "dry_run");
+      
+      // Verify dry run message was logged
+      assert(consoleLogStub.calls.some(call => 
+        call.args[0].includes("DRY RUN: Would write the following tags:")
+      ));
+      assert(consoleLogStub.calls.some(call => 
+        call.args[0].includes("DRY RUN: No files were modified.")
+      ));
+      
+      consoleLogStub.restore();
+      resetStatStubs();
+      (global.fetch as any).restore();
     });
   });
 

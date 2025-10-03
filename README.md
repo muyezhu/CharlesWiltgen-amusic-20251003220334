@@ -11,6 +11,10 @@ fingerprints.
 - **Force Overwrite:** Optionally, users can force AcousticID fingerprints to be
   re-calculated and overwritten even for files that already have them using the
   `--force` flag.
+- **Show Tags:** Use the `-s, --show-tags` flag to display existing AcousticID
+  tags without modifying the files. Great for checking which files already have tags.
+- **Dry Run:** Use the `-d, --dry-run` flag to see what would be done without
+  actually writing to files. Shows the fingerprint generation and API lookup results.
 - **Quiet Mode:** Use the `-q, --quiet` flag to suppress informational logs
   during processing. Errors and the final summary report are still displayed.
 - **Summary Report:** After all files are processed, a summary is shown
@@ -89,8 +93,13 @@ deno run --allow-read --allow-run --allow-write --allow-env amusic.ts [options] 
 - `-f, --force`: Force recalculation and saving of the AcousticID fingerprint
   even if existing AcousticID tags are found in the file. Without this flag,
   files with existing tags will be skipped.
+- `-s, --show-tags`: Show existing AcousticID tags (ACOUSTID_FINGERPRINT and 
+  ACOUSTID_ID) without modifying the files. This option doesn't require an API key.
+- `-d, --dry-run`: Perform a dry run - generate fingerprints and look them up
+  via the API, but don't write any tags to files. Shows what would be done.
 - `-q, --quiet`: Suppress informational output during processing. Error messages
   and the final summary report will still be displayed.
+- `--api-key <key>`: AcoustID API key (required for lookups unless using --show-tags).
 
 After processing all files, a summary report is displayed, showing the number of
 files successfully processed, skipped, and failed.
@@ -100,18 +109,31 @@ files successfully processed, skipped, and failed.
 1. **Generate and add fingerprint to an audio file:**
 
    ```bash
-   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts "./path/to/your/music file.mp3"
+   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts --api-key YOUR_API_KEY "./path/to/your/music file.mp3"
    ```
 
 2. **Process multiple files, one of them with forced overwrite:**
 
    ```bash
-   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts --force "./path/to/your/music file.flac" "./another/audio.ogg"
+   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts --api-key YOUR_API_KEY --force "./path/to/your/music file.flac" "./another/audio.ogg"
    ```
 
 3. **Process a file in quiet mode:**
+
    ```bash
-   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts --quiet "./path/to/quiet_process.mp3"
+   deno run --allow-read --allow-run --allow-write --allow-env amusic.ts --api-key YOUR_API_KEY --quiet "./path/to/quiet_process.mp3"
+   ```
+
+4. **Show existing AcoustID tags without modification:**
+
+   ```bash
+   deno run --allow-read --allow-run amusic.ts --show-tags "./path/to/your/music file.mp3"
+   ```
+
+5. **Perform a dry run to see what would be done:**
+
+   ```bash
+   deno run --allow-read --allow-run --allow-env amusic.ts --api-key YOUR_API_KEY --dry-run "./path/to/your/music file.mp3"
    ```
 
 ## Contributing

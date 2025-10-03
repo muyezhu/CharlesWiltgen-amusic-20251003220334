@@ -1,6 +1,6 @@
 // amusic.ts
 import { Command } from "cliffy/command/mod.ts";
-import { processAcoustIDTagging } from "./lib/acoustid.ts";
+import { processAcoustIDTagging, showAcoustIDTags } from "./lib/acoustid.ts";
 
 /**
  * Checks if a command is available in the system PATH.
@@ -45,13 +45,32 @@ if (import.meta.main) {
       "--api-key <key:string>",
       "AcoustID API key (required for lookups).",
     )
+    .option(
+      "-s, --show-tags",
+      "Show existing AcoustID tags without modification.",
+      { default: false },
+    )
+    .option(
+      "-d, --dry-run",
+      "Show what would be done without writing to files.",
+      { default: false },
+    )
     .arguments("<files:string...>")
     .action(async (options, ...files) => {
-      await ensureCommandExists("fpcalc");
-      await ensureCommandExists("ffprobe");
-      await ensureCommandExists("ffmpeg");
+      // For --show-tags mode, we only need ffprobe
+      if (options.showTags) {
+        await ensureCommandExists("ffprobe");
+      } else {
+        // For normal operation and dry-run, we need all tools
+        await ensureCommandExists("fpcalc");
+        await ensureCommandExists("ffprobe");
+        if (!options.dryRun) {
+          await ensureCommandExists("ffmpeg");
+        }
+      }
 
-      if (!options.apiKey) {
+      // API key is not required for --show-tags mode
+      if (!options.showTags && !options.apiKey) {
         console.error("Error: --api-key is required for AcoustID lookups.");
         console.error(
           "Please provide your AcoustID API key using the --api-key <key> option.",
@@ -60,8 +79,15 @@ if (import.meta.main) {
       }
 
       if (!options.quiet) {
-        console.log(`Processing ${files.length} file(s)...`);
-        console.log(`Using API Key: ${options.apiKey.substring(0, 5)}...`); // Show a portion for confirmation
+        if (options.showTags) {
+          console.log(`Showing tags for ${files.length} file(s)...`);
+        } else if (options.dryRun) {
+          console.log(`Performing dry run for ${files.length} file(s)...`);
+          console.log(`Using API Key: ${options.apiKey.substring(0, 5)}...`);
+        } else {
+          console.log(`Processing ${files.length} file(s)...`);
+          console.log(`Using API Key: ${options.apiKey.substring(0, 5)}...`);
+        }
       }
 
       let processedCount = 0;
@@ -69,6 +95,8 @@ if (import.meta.main) {
       let failedCount = 0;
       let lookupFailedCount = 0;
       let noResultsCount = 0;
+      let shownCount = 0;
+      let dryRunCount = 0;
 
       for (const file of files) {
         try {
@@ -77,12 +105,18 @@ if (import.meta.main) {
           // Adding a newline if not quiet for better separation if processAcoustIDTagging prints its header.
           if (!options.quiet && files.length > 1) console.log(""); // Add space between file logs
 
-          const status = await processAcoustIDTagging(
-            file,
-            options.apiKey,
-            options.force || false,
-            options.quiet || false,
-          );
+          let status;
+          if (options.showTags) {
+            status = await showAcoustIDTags(file, options.quiet || false);
+          } else {
+            status = await processAcoustIDTagging(
+              file,
+              options.apiKey,
+              options.force || false,
+              options.quiet || false,
+              options.dryRun || false,
+            );
+          }
           switch (status) {
             case "processed":
               processedCount++;
@@ -101,6 +135,12 @@ if (import.meta.main) {
             case "no_results":
               noResultsCount++;
               break;
+            case "shown":
+              shownCount++;
+              break;
+            case "dry_run":
+              dryRunCount++;
+              break;
           }
         } catch (error) {
           // Check if the error is an instance of Error before accessing message
@@ -114,19 +154,32 @@ if (import.meta.main) {
 
       // Print Summary Report
       console.log("\n--- Processing Complete ---");
-      console.log(`Successfully processed: ${processedCount}`);
-      console.log(`Skipped (already tagged/force not used): ${skippedCount}`);
-      console.log(`No AcoustID results found: ${noResultsCount}`);
-      console.log(
-        `AcoustID lookup failed (API/network issues): ${lookupFailedCount}`,
-      );
+      if (options.showTags) {
+        console.log(`Files examined: ${shownCount}`);
+      } else if (options.dryRun) {
+        console.log(`Dry run completed: ${dryRunCount}`);
+        console.log(`Skipped (already tagged/force not used): ${skippedCount}`);
+        console.log(`No AcoustID results found: ${noResultsCount}`);
+        console.log(
+          `AcoustID lookup failed (API/network issues): ${lookupFailedCount}`,
+        );
+      } else {
+        console.log(`Successfully processed: ${processedCount}`);
+        console.log(`Skipped (already tagged/force not used): ${skippedCount}`);
+        console.log(`No AcoustID results found: ${noResultsCount}`);
+        console.log(
+          `AcoustID lookup failed (API/network issues): ${lookupFailedCount}`,
+        );
+      }
       let otherFailures = failedCount; // Start with general failures
       // If you decide lookup_failed also contributes to a total "Failed" count shown to user,
       // you might sum them here or ensure `failedCount` is incremented alongside `lookupFailedCount`.
       // For this example, let's assume `failedCount` is for errors not covered by `lookupFailedCount`.
-      console.log(
-        `Other failures (e.g., file access, fpcalc): ${otherFailures}`,
-      );
+      if (otherFailures > 0) {
+        console.log(
+          `Other failures (e.g., file access, fpcalc): ${otherFailures}`,
+        );
+      }
       console.log("---------------------------");
     })
     .parse(Deno.args);

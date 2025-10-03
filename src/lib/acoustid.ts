@@ -2,10 +2,18 @@
 import { parse as parsePath } from "std/path/mod.ts";
 
 /**
- * Silently checks if the audio file already has AcousticID related tags.
- * Returns true if tags are found, false otherwise.
+ * Represents AcoustID tags found in a file.
  */
-export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
+export interface AcoustIDTags {
+  fingerprint?: string;
+  id?: string;
+}
+
+/**
+ * Reads AcoustID tags from an audio file.
+ * Returns an object with the tags if found, or null if no tags exist.
+ */
+export async function readAcoustIDTags(filePath: string): Promise<AcoustIDTags | null> {
   const command = new Deno.Command("ffprobe", {
     args: [
       "-v",
@@ -13,7 +21,7 @@ export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
       "-show_entries",
       "format_tags=ACOUSTID_FINGERPRINT,ACOUSTID_ID",
       "-of",
-      "default=noprint_wrappers=1:nokey=1",
+      "json",
       filePath,
     ],
     stdout: "piped",
@@ -23,18 +31,42 @@ export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
 
   if (code !== 0) {
     const errorOutput = new TextDecoder().decode(stderr).trim();
-    // ffprobe can exit with 1 if tags are missing or file has no streams, this is not an "error" for this check.
     if (
       errorOutput && !errorOutput.includes("does not contain any stream") &&
       !errorOutput.includes("Invalid argument")
     ) {
-      // Log a warning if it's an unexpected ffprobe issue.
-      // console.warn(`  ffprobe check warning for ${filePath}: ${errorOutput.split("\n")[0]}`);
+      console.error(`Error reading tags from ${filePath}: ${errorOutput.split("\n")[0]}`);
     }
-    return false;
+    return null;
   }
-  const outputText = new TextDecoder().decode(stdout).trim();
-  return outputText.length > 0;
+
+  try {
+    const output = new TextDecoder().decode(stdout);
+    const data = JSON.parse(output);
+    const tags = data?.format?.tags;
+    
+    if (!tags || (!tags.ACOUSTID_FINGERPRINT && !tags.ACOUSTID_ID)) {
+      return null;
+    }
+
+    return {
+      fingerprint: tags.ACOUSTID_FINGERPRINT,
+      id: tags.ACOUSTID_ID,
+    };
+  } catch (e) {
+    const errorMessage = e instanceof Error ? e.message : String(e);
+    console.error(`Error parsing ffprobe output: ${errorMessage}`);
+    return null;
+  }
+}
+
+/**
+ * Silently checks if the audio file already has AcousticID related tags.
+ * Returns true if tags are found, false otherwise.
+ */
+export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
+  const tags = await readAcoustIDTags(filePath);
+  return tags !== null && (!!tags.fingerprint || !!tags.id);
 }
 
 /**
@@ -175,7 +207,54 @@ export type ProcessResultStatus =
   | "skipped"
   | "failed"
   | "lookup_failed"
-  | "no_results";
+  | "no_results"
+  | "shown"  // For --show-tags mode
+  | "dry_run"; // For --dry-run mode
+
+/**
+ * Displays AcoustID tags for a file in a user-friendly format.
+ * @param filePath The path to the audio file.
+ * @param quiet Whether to suppress informational output.
+ * @returns "shown" if tags were displayed, "failed" if an error occurred.
+ */
+export async function showAcoustIDTags(
+  filePath: string,
+  quiet: boolean,
+): Promise<ProcessResultStatus> {
+  if (!quiet) console.log(`-> Reading tags from: ${filePath}`);
+
+  try {
+    const fileInfo = await Deno.stat(filePath);
+    if (!fileInfo.isFile) {
+      console.error(`Error: Path "${filePath}" is not a file.`);
+      return "failed";
+    }
+  } catch (e) {
+    if (e instanceof Deno.errors.NotFound) {
+      console.error(`Error: File not found at "${filePath}".`);
+    } else {
+      const errorMessage = e instanceof Error ? e.message : String(e);
+      console.error(`Error accessing file "${filePath}": ${errorMessage}`);
+    }
+    return "failed";
+  }
+
+  const tags = await readAcoustIDTags(filePath);
+  
+  if (!tags) {
+    if (!quiet) console.log("  No AcoustID tags found.");
+  } else {
+    console.log("  AcoustID tags found:");
+    if (tags.id) {
+      console.log(`    ACOUSTID_ID: ${tags.id}`);
+    }
+    if (tags.fingerprint) {
+      console.log(`    ACOUSTID_FINGERPRINT: ${tags.fingerprint.substring(0, 60)}...`);
+    }
+  }
+  
+  return "shown";
+}
 
 /**
  * Core logic for adding AcousticID tags to a single file.
@@ -183,6 +262,7 @@ export type ProcessResultStatus =
  * @param apiKey The AcoustID client API key.
  * @param force Whether to overwrite existing tags.
  * @param quiet Whether to suppress informational console logs.
+ * @param dryRun Whether to perform a dry run (no actual file modifications).
  * @returns A status indicating the outcome of the processing.
  */
 export async function processAcoustIDTagging(
@@ -190,6 +270,7 @@ export async function processAcoustIDTagging(
   apiKey: string,
   force: boolean,
   quiet: boolean,
+  dryRun: boolean = false,
 ): Promise<ProcessResultStatus> {
   if (!quiet) console.log(`-> Processing file: ${filePath}`);
 
@@ -312,6 +393,16 @@ export async function processAcoustIDTagging(
     return "no_results"; // Or a more specific status
   }
   if (!quiet) console.log(`    Found AcoustID: ${acoustID}`);
+
+  if (dryRun) {
+    if (!quiet) {
+      console.log("  DRY RUN: Would write the following tags:");
+      console.log(`    ACOUSTID_ID: ${acoustID}`);
+      console.log(`    ACOUSTID_FINGERPRINT: ${fingerprint.substring(0, 60)}...`);
+      console.log("  DRY RUN: No files were modified.");
+    }
+    return "dry_run";
+  }
 
   if (!quiet) {
     console.log(
