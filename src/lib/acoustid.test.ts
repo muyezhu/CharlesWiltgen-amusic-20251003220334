@@ -8,9 +8,9 @@ import { returnsNext, stub } from "std/testing/mock.ts";
 import {
   generateFingerprint,
   hasAcousticIDTags,
-  // writeAcousticIDFingerprint, // Replaced by writeAcoustIDTags
   lookupFingerprint,
-  processAcoustIDTagging, // Now that it has more logic, we might want to test it
+  processAcoustIDTagging,
+  readAcousticIDTags,
   writeAcoustIDTags,
 } from "./acoustid.ts"; // Adjust path as necessary
 import { parse as parsePath } from "std/path/mod.ts";
@@ -602,8 +602,77 @@ Deno.test("Acoustid Tests", async (t) => {
     });
   });
 
-  // No direct tests for processAcoustIDTagging yet based on original structure.
-  // If added, they would go here, likely mocking generateFingerprint, lookupFingerprint, and writeAcoustIDTags.
+  await t.step("readAcousticIDTags", async (tInner) => {
+    await tInner.step("should return parsed tags when present", async () => {
+      MockDenoCommand.addMock("ffprobe", {
+        code: 0,
+        stdout:
+          "TAG:ACOUSTID_FINGERPRINT=somefingerprint\nTAG:ACOUSTID_ID=someid",
+      });
+      const tags = await readAcousticIDTags("test.mp3");
+      assert(tags);
+      assertEquals(tags?.fingerprint, "somefingerprint");
+      assertEquals(tags?.acoustID, "someid");
+    });
+
+    await tInner.step("should return empty object when tags missing", async () => {
+      MockDenoCommand.addMock("ffprobe", { code: 0, stdout: "" });
+      const tags = await readAcousticIDTags("test.mp3");
+      assertEquals(tags, {});
+    });
+
+    await tInner.step("should return null on ffprobe error", async () => {
+      MockDenoCommand.addMock("ffprobe", {
+        code: 1,
+        stderr: "unexpected ffprobe failure",
+      });
+      const tags = await readAcousticIDTags("test.mp3");
+      assertEquals(tags, null);
+    });
+  });
+
+  await t.step("processAcoustIDTagging", async (tInner) => {
+    await tInner.step("dry run skips writing tags", async () => {
+      const statStub = stub(
+        Deno,
+        "stat",
+        returnsNext([
+          Promise.resolve({ isFile: true } as Deno.FileInfo),
+        ]),
+      );
+      MockDenoCommand.addMock("ffprobe", { code: 0, stdout: "" });
+      MockDenoCommand.addMock("fpcalc", {
+        code: 0,
+        stdout: "FINGERPRINT=dryrunfingerprint",
+      });
+      MockDenoCommand.addMock("ffprobe", { code: 0, stdout: "123.45\n" });
+      const fetchStub = stub(globalThis, "fetch", returnsNext([
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => ({
+            status: "ok",
+            results: [{ id: "dry-run-id" }],
+          }),
+        }) as Response,
+      ]));
+
+      const result = await processAcoustIDTagging(
+        "file.mp3",
+        "apikey",
+        false,
+        false,
+        { dryRun: true },
+      );
+
+      assertEquals(result, "dry_run");
+      assertEquals(MockDenoCommand.getLastArgs("ffmpeg"), undefined);
+
+      statStub.restore();
+      fetchStub.restore();
+    });
+  });
 
   await t.step("Restore Mocks", () => {
     MockDenoCommand.restore();

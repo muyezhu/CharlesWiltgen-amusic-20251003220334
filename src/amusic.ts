@@ -1,6 +1,9 @@
 // amusic.ts
 import { Command } from "cliffy/command/mod.ts";
-import { processAcoustIDTagging } from "./lib/acoustid.ts";
+import {
+  processAcoustIDTagging,
+  readAcousticIDTags,
+} from "./lib/acoustid.ts";
 
 /**
  * Checks if a command is available in the system PATH.
@@ -42,14 +45,84 @@ if (import.meta.main) {
       { default: false },
     )
     .option(
+      "--show-tags",
+      "Display existing AcousticID-related tags without modifying files.",
+      { default: false },
+    )
+    .option(
+      "--dry-run",
+      "Perform the AcoustID lookup but skip writing tags to disk.",
+      { default: false },
+    )
+    .option(
       "--api-key <key:string>",
       "AcoustID API key (required for lookups).",
     )
     .arguments("<files:string...>")
     .action(async (options, ...files) => {
+      if (options.showTags && options.dryRun) {
+        console.error(
+          "Error: --show-tags cannot be combined with --dry-run.",
+        );
+        Deno.exit(1);
+      }
+
+      if (options.showTags) {
+        await ensureCommandExists("ffprobe");
+
+        for (const file of files) {
+          try {
+            const fileInfo = await Deno.stat(file);
+            if (!fileInfo.isFile) {
+              console.error(`Error: Path "${file}" is not a file.`);
+              continue;
+            }
+          } catch (error) {
+            if (error instanceof Deno.errors.NotFound) {
+              console.error(`Error: File not found at "${file}".`);
+            } else {
+              const errorMessage =
+                error instanceof Error ? error.message : String(error);
+              console.error(
+                `Error accessing file "${file}": ${errorMessage}`,
+              );
+            }
+            continue;
+          }
+
+          if (!options.quiet) {
+            console.log(`-> AcousticID tags for: ${file}`);
+          }
+
+          const tags = await readAcousticIDTags(file);
+          if (tags === null) {
+            console.error("  ERROR: Could not read tags (ffprobe failure).");
+            continue;
+          }
+
+          if (!tags.fingerprint && !tags.acoustID) {
+            if (!options.quiet) {
+              console.log("  INFO: No AcousticID tags present.");
+            }
+            continue;
+          }
+
+          if (tags.acoustID) {
+            console.log(`  ACOUSTID_ID: ${tags.acoustID}`);
+          }
+          if (tags.fingerprint) {
+            console.log("  ACOUSTID_FINGERPRINT:");
+            console.log(`    ${tags.fingerprint}`);
+          }
+        }
+        return;
+      }
+
       await ensureCommandExists("fpcalc");
       await ensureCommandExists("ffprobe");
-      await ensureCommandExists("ffmpeg");
+      if (!options.dryRun) {
+        await ensureCommandExists("ffmpeg");
+      }
 
       if (!options.apiKey) {
         console.error("Error: --api-key is required for AcoustID lookups.");
@@ -69,6 +142,7 @@ if (import.meta.main) {
       let failedCount = 0;
       let lookupFailedCount = 0;
       let noResultsCount = 0;
+      let dryRunCount = 0;
 
       for (const file of files) {
         try {
@@ -82,6 +156,7 @@ if (import.meta.main) {
             options.apiKey,
             options.force || false,
             options.quiet || false,
+            { dryRun: options.dryRun || false },
           );
           switch (status) {
             case "processed":
@@ -100,6 +175,9 @@ if (import.meta.main) {
               break;
             case "no_results":
               noResultsCount++;
+              break;
+            case "dry_run":
+              dryRunCount++;
               break;
           }
         } catch (error) {
@@ -120,6 +198,9 @@ if (import.meta.main) {
       console.log(
         `AcoustID lookup failed (API/network issues): ${lookupFailedCount}`,
       );
+      if (options.dryRun) {
+        console.log(`Dry run (tags not written): ${dryRunCount}`);
+      }
       let otherFailures = failedCount; // Start with general failures
       // If you decide lookup_failed also contributes to a total "Failed" count shown to user,
       // you might sum them here or ensure `failedCount` is incremented alongside `lookupFailedCount`.

@@ -37,6 +37,68 @@ export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
   return outputText.length > 0;
 }
 
+export interface AcousticIDTags {
+  fingerprint?: string;
+  acoustID?: string;
+}
+
+/**
+ * Reads the AcousticID related tags from a file.
+ * Returns null if the tags could not be read due to an error.
+ */
+export async function readAcousticIDTags(
+  filePath: string,
+): Promise<AcousticIDTags | null> {
+  const command = new Deno.Command("ffprobe", {
+    args: [
+      "-v",
+      "quiet",
+      "-show_entries",
+      "format_tags=ACOUSTID_FINGERPRINT,ACOUSTID_ID",
+      "-of",
+      "default=noprint_wrappers=1",
+      filePath,
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  });
+  const { code, stdout, stderr } = await command.output();
+
+  if (code !== 0) {
+    const errorOutput = new TextDecoder().decode(stderr).trim();
+    if (
+      errorOutput && !errorOutput.includes("does not contain any stream") &&
+      !errorOutput.includes("Invalid argument")
+    ) {
+      console.warn(
+        `  ffprobe read warning for ${filePath}: ${errorOutput.split("\n")[0]}`,
+      );
+    }
+    return null;
+  }
+
+  const outputText = new TextDecoder().decode(stdout).trim();
+  if (!outputText) {
+    return {};
+  }
+
+  const tags: AcousticIDTags = {};
+  const lines = outputText.split("\n");
+  for (const line of lines) {
+    const [rawKey, ...rest] = line.split("=");
+    if (!rawKey || rest.length === 0) continue;
+    const value = rest.join("=");
+    const key = rawKey.replace(/^TAG:/i, "").toUpperCase();
+    if (key === "ACOUSTID_FINGERPRINT") {
+      tags.fingerprint = value;
+    } else if (key === "ACOUSTID_ID") {
+      tags.acoustID = value;
+    }
+  }
+
+  return tags;
+}
+
 /**
  * Generates the AcousticID fingerprint using fpcalc.
  */
@@ -175,7 +237,12 @@ export type ProcessResultStatus =
   | "skipped"
   | "failed"
   | "lookup_failed"
-  | "no_results";
+  | "no_results"
+  | "dry_run";
+
+export interface ProcessAcoustIDOptions {
+  dryRun?: boolean;
+}
 
 /**
  * Core logic for adding AcousticID tags to a single file.
@@ -190,7 +257,9 @@ export async function processAcoustIDTagging(
   apiKey: string,
   force: boolean,
   quiet: boolean,
+  options: ProcessAcoustIDOptions = {},
 ): Promise<ProcessResultStatus> {
+  const { dryRun = false } = options;
   if (!quiet) console.log(`-> Processing file: ${filePath}`);
 
   try {
@@ -312,6 +381,26 @@ export async function processAcoustIDTagging(
     return "no_results"; // Or a more specific status
   }
   if (!quiet) console.log(`    Found AcoustID: ${acoustID}`);
+
+  if (dryRun) {
+    if (!quiet) {
+      console.log(
+        "  INFO: Dry run enabled; skipping writing tags to the file.",
+      );
+      console.log(
+        "  RESULT: Tags would be written with the following values:",
+      );
+      console.log(
+        `    ACOUSTID_ID: ${acoustID ?? "<none>"}`,
+      );
+      if (fingerprint) {
+        console.log(
+          `    ACOUSTID_FINGERPRINT: ${fingerprint.substring(0, 30)}...`,
+        );
+      }
+    }
+    return "dry_run";
+  }
 
   if (!quiet) {
     console.log(

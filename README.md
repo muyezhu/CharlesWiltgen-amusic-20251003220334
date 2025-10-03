@@ -91,6 +91,10 @@ deno run --allow-read --allow-run --allow-write --allow-env amusic.ts [options] 
   files with existing tags will be skipped.
 - `-q, --quiet`: Suppress informational output during processing. Error messages
   and the final summary report will still be displayed.
+- `--show-tags`: Display the existing `ACOUSTID_FINGERPRINT` and `ACOUSTID_ID`
+  values for the provided files without making any changes.
+- `--dry-run`: Perform the AcoustID lookup workflow but skip writing any tags
+  back to disk, useful for validating your setup.
 
 After processing all files, a summary report is displayed, showing the number of
 files successfully processed, skipped, and failed.
