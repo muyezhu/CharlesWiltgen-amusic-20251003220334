@@ -2,18 +2,20 @@
 import { parse as parsePath } from "std/path/mod.ts";
 
 /**
- * Silently checks if the audio file already has AcousticID related tags.
- * Returns true if tags are found, false otherwise.
+ * Retrieves the ACOUSTID_ID and ACOUSTID_FINGERPRINT from a file.
+ * @returns An object with the tags or null if not found or an error occurs.
  */
-export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
+export async function getAcoustIDTags(
+  filePath: string,
+): Promise<{ ACOUSTID_ID: string; ACOUSTID_FINGERPRINT: string } | null> {
   const command = new Deno.Command("ffprobe", {
     args: [
       "-v",
       "quiet",
       "-show_entries",
-      "format_tags=ACOUSTID_FINGERPRINT,ACOUSTID_ID",
+      "format_tags=ACOUSTID_ID,ACOUSTID_FINGERPRINT",
       "-of",
-      "default=noprint_wrappers=1:nokey=1",
+      "json=c=1",
       filePath,
     ],
     stdout: "piped",
@@ -23,18 +25,38 @@ export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
 
   if (code !== 0) {
     const errorOutput = new TextDecoder().decode(stderr).trim();
-    // ffprobe can exit with 1 if tags are missing or file has no streams, this is not an "error" for this check.
     if (
       errorOutput && !errorOutput.includes("does not contain any stream") &&
       !errorOutput.includes("Invalid argument")
     ) {
-      // Log a warning if it's an unexpected ffprobe issue.
       // console.warn(`  ffprobe check warning for ${filePath}: ${errorOutput.split("\n")[0]}`);
     }
-    return false;
+    return null;
   }
-  const outputText = new TextDecoder().decode(stdout).trim();
-  return outputText.length > 0;
+
+  try {
+    const output = JSON.parse(new TextDecoder().decode(stdout));
+    const tags = output?.format?.tags;
+    if (tags && tags.ACOUSTID_ID && tags.ACOUSTID_FINGERPRINT) {
+      return {
+        ACOUSTID_ID: tags.ACOUSTID_ID,
+        ACOUSTID_FINGERPRINT: tags.ACOUSTID_FINGERPRINT,
+      };
+    }
+  } catch (e) {
+    console.error(`Error parsing ffprobe output for ${filePath}: ${e.message}`);
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Silently checks if the audio file already has AcousticID related tags.
+ * Returns true if tags are found, false otherwise.
+ */
+export async function hasAcousticIDTags(filePath: string): Promise<boolean> {
+  const tags = await getAcoustIDTags(filePath);
+  return tags !== null;
 }
 
 /**
@@ -57,11 +79,18 @@ export async function generateFingerprint(
   }
 
   const output = new TextDecoder().decode(stdout).trim();
+  // The output of `fpcalc -plain` can be just the fingerprint string,
+  // or it can be in the format FINGERPRINT=...
+  // We handle both cases here.
   const match = output.match(/FINGERPRINT=([^\n]+)/);
   if (match && match[1]) {
     return match[1];
+  } else if (output.length > 100 && !output.includes(" ")) {
+    // Assume the output is the fingerprint itself if it's a long string without spaces.
+    return output;
   } else {
     console.error("  Could not parse fingerprint from fpcalc output.");
+    console.error(`  fpcalc raw output was: "${output}"`);
     return null;
   }
 }
@@ -190,6 +219,7 @@ export async function processAcoustIDTagging(
   apiKey: string,
   force: boolean,
   quiet: boolean,
+  test: boolean,
 ): Promise<ProcessResultStatus> {
   if (!quiet) console.log(`-> Processing file: ${filePath}`);
 
@@ -244,6 +274,16 @@ export async function processAcoustIDTagging(
     console.log(
       `    Generated Fingerprint: ${fingerprint.substring(0, 30)}...`,
     );
+  }
+
+  if (test) {
+    if (!quiet) {
+      console.log(
+        "  TEST MODE: Fingerprint generated. Skipping API lookup and file writing.",
+      );
+      console.log(`    Full fingerprint: ${fingerprint}`);
+    }
+    return "processed";
   }
 
   // Duration is needed for the lookup. For simplicity, we'll try to get it from ffprobe.

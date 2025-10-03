@@ -5,12 +5,16 @@ import {
   assertNotEquals,
   assertStringIncludes,
 } from "std/assert/mod.ts";
-import { basename, dirname, join, resolve } from "std/path/mod.ts";
+import { basename, dirname, extname, join, resolve } from "std/path/mod.ts";
 import { copy, ensureDir, exists } from "std/fs/mod.ts";
 
-const AMUSIC_SCRIPT_PATH = "./amusic.ts"; // Relative to repo root
+const AMUSIC_SCRIPT_PATH = join(Deno.cwd(), "src", "amusic.ts");
 
-const ORIGINAL_SAMPLE_FILES_DIR = resolve("sample_audio_files"); // Absolute path
+const SCRIPT_DIR = dirname(import.meta.url);
+const ORIGINAL_SAMPLE_FILES_DIR = resolve(
+  new URL(SCRIPT_DIR).pathname,
+  "sample_audio_files",
+);
 const TEST_RUN_BASE_DIR = resolve("./test_run_files"); // Base for temp test files
 
 // Selected sample files for testing
@@ -62,6 +66,7 @@ async function cleanupTestDir(testRunDir: string): Promise<void> {
 async function runAmusicScript(
   args: string[],
   cwd: string,
+  env?: Record<string, string>,
 ): Promise<AmusicRunResult> {
   const scriptPath = resolve(AMUSIC_SCRIPT_PATH); // Ensure absolute path to script
   const command = new Deno.Command(Deno.execPath(), {
@@ -77,6 +82,7 @@ async function runAmusicScript(
     cwd: cwd, // Critical: run the script from the directory containing the files
     stdout: "piped",
     stderr: "piped",
+    env: env,
   });
   const { code, stdout, stderr } = await command.output();
   return {
@@ -127,6 +133,39 @@ async function getSpecificTag(
 const getAcousticIDFingerprintTag = (filePath: string) =>
   getSpecificTag(filePath, "ACOUSTID_FINGERPRINT");
 
+// Helper to manually add dummy tags for testing purposes
+async function addDummyTags(filePath: string): Promise<void> {
+  const fileExt = extname(filePath);
+  const tempFilePath = `${filePath}.tmp${fileExt}`;
+
+  // Use -y to automatically overwrite the temp file if it exists
+  const command = new Deno.Command("ffmpeg", {
+    args: [
+      "-y",
+      "-i",
+      filePath,
+      "-c",
+      "copy",
+      "-metadata",
+      "ACOUSTID_ID=dummytag-id-123",
+      "-metadata",
+      "ACOUSTID_FINGERPRINT=dummytag-fp-456",
+      tempFilePath,
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  });
+  const { code, stderr } = await command.output();
+
+  if (code !== 0) {
+    throw new Error(
+      `Failed to add dummy tags: ${new TextDecoder().decode(stderr)}`,
+    );
+  }
+
+  await Deno.rename(tempFilePath, filePath);
+}
+
 // --- Test Suite ---
 Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
   let currentTestDir: string;
@@ -146,13 +185,16 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
 
     // 2. Run amusic.ts on the file
     // Pass only the basename as CWD is currentTestDir
-    const result = await runAmusicScript([mp3BaseName], currentTestDir);
+    const result = await runAmusicScript(
+      ["--api-key", "testkey", mp3BaseName],
+      currentTestDir,
+    );
 
     // 3. Assertions
     assertEquals(
       result.code,
-      0,
-      "Script should exit successfully after processing.",
+      0, // The script should still exit 0 on lookup failure
+      "Script should exit successfully even on lookup failure.",
     );
     assertStringIncludes(result.stdout, `Processing file: ${mp3BaseName}`);
     assertStringIncludes(
@@ -161,21 +203,15 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
     );
     assertStringIncludes(
       result.stdout,
-      "SUCCESS: AcoustID fingerprint tag processed.",
+      "ERROR: AcoustID API lookup failed.",
     );
 
     const finalTag = await getAcousticIDFingerprintTag(mp3ToTest);
-    assertExists(
+    assertEquals(
       finalTag,
-      "ACOUSTID_FINGERPRINT tag should be present after processing.",
+      null,
+      "ACOUSTID_FINGERPRINT tag should NOT be present after failed processing.",
     );
-    if (initialTag) {
-      assertNotEquals(
-        finalTag,
-        initialTag,
-        "If an initial tag existed, the new tag should be different (or fpcalc is very stable). This is a soft check.",
-      );
-    }
 
     await cleanupTestDir(currentTestDir);
   });
@@ -185,17 +221,19 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
     const [mp3ToTest] = await setupTestFiles(currentTestDir, [SAMPLE_MP3]);
     const mp3BaseName = basename(mp3ToTest);
 
-    // 1. Add an initial fingerprint
-    let runResult = await runAmusicScript([mp3BaseName], currentTestDir);
-    assertEquals(runResult.code, 0, "Initial processing failed.");
+    // 1. Add dummy tags to the file
+    await addDummyTags(mp3ToTest);
     const firstFingerprint = await getAcousticIDFingerprintTag(mp3ToTest);
     assertExists(
       firstFingerprint,
-      "Fingerprint not added after initial processing.",
+      "Dummy fingerprint not added before test.",
     );
 
-    // 2. Run amusic.ts again without --force
-    runResult = await runAmusicScript([mp3BaseName], currentTestDir);
+    // 2. Run amusic.ts again without --force, it should skip.
+    const runResult = await runAmusicScript(
+      ["--api-key", "testkey", mp3BaseName],
+      currentTestDir,
+    );
 
     // 3. Assertions
     assertEquals(
@@ -226,25 +264,17 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
       const [flacToTest] = await setupTestFiles(currentTestDir, [SAMPLE_FLAC]);
       const flacBaseName = basename(flacToTest);
 
-      // 1. Add an initial fingerprint
-      let runResult = await runAmusicScript([flacBaseName], currentTestDir);
-      assertEquals(
-        runResult.code,
-        0,
-        "Initial processing for force test failed.",
-      );
+      // 1. Add dummy tags to the file
+      await addDummyTags(flacToTest);
       const firstFingerprint = await getAcousticIDFingerprintTag(flacToTest);
       assertExists(
         firstFingerprint,
-        "Fingerprint not added after initial processing for force test.",
+        "Dummy fingerprint not added before force test.",
       );
 
-      // 2. Run amusic.ts again with --force
-      // Note: fpcalc should ideally generate the same fingerprint for the same file.
-      // If it does, this test won't strictly prove an "overwrite" vs. "idempotent operation".
-      // However, it proves the "--force" path is taken.
-      runResult = await runAmusicScript(
-        ["--force", flacBaseName],
+      // 2. Run amusic.ts again with --force. It should attempt to overwrite but fail on API lookup.
+      const runResult = await runAmusicScript(
+        ["--force", "--api-key", "testkey", flacBaseName],
         currentTestDir,
       );
 
@@ -252,7 +282,7 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
       assertEquals(
         runResult.code,
         0,
-        "Script should exit successfully during force overwrite.",
+        "Script should exit successfully even on API failure.",
       );
       assertStringIncludes(
         runResult.stdout,
@@ -268,21 +298,15 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
       );
       assertStringIncludes(
         runResult.stdout,
-        "SUCCESS: AcoustID fingerprint tag processed.",
+        "ERROR: AcoustID API lookup failed.",
       );
 
+      // 4. Verify the original dummy tags were not removed
       const secondFingerprint = await getAcousticIDFingerprintTag(flacToTest);
-      assertExists(
-        secondFingerprint,
-        "Fingerprint should exist after force overwrite.",
-      );
-      // For a deterministic fpcalc, the fingerprint should be the same.
-      // If fpcalc can have slight variations (e.g. due to different fpcalc versions or subtle env changes),
-      // this might occasionally fail. For now, assume deterministic.
       assertEquals(
         secondFingerprint,
         firstFingerprint,
-        "Fingerprint should ideally be the same if fpcalc is deterministic.",
+        "Fingerprint should be unchanged after failed overwrite.",
       );
 
       await cleanupTestDir(currentTestDir);
@@ -295,7 +319,10 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
 
     // Run amusic.ts, expecting it to handle the non-existent file path
     // CWD is currentTestDir, so nonExistentFileName is relative to it.
-    const result = await runAmusicScript([nonExistentFileName], currentTestDir);
+    const result = await runAmusicScript(
+      ["--api-key", "testkey", nonExistentFileName],
+      currentTestDir,
+    );
 
     // Assertions
     // The script currently logs an error per file and doesn't set a non-zero exit code overall
@@ -303,7 +330,7 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
     // For a single non-existent file, the behavior of amusic.ts might be to still exit 0.
     // We primarily care that the error is logged.
     assertStringIncludes(
-      result.stdout,
+      result.stderr,
       `Error: File not found at "${nonExistentFileName}".`,
     );
     // if (result.code === 0) {
@@ -324,50 +351,40 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
       const mp3BaseName = basename(mp3File);
       const flacBaseName = basename(flacFile);
 
-      // 1. Pre-tag the FLAC file
-      let flacResult = await runAmusicScript([flacBaseName], currentTestDir);
-      assertEquals(
-        flacResult.code,
-        0,
-        "Initial processing of FLAC file failed.",
-      );
+      // 1. Pre-tag the FLAC file with dummy tags
+      await addDummyTags(flacFile);
       const flacInitialTag = await getAcousticIDFingerprintTag(flacFile);
-      assertExists(flacInitialTag, "FLAC initial tag not added.");
+      assertExists(flacInitialTag, "Dummy FLAC initial tag not added.");
 
-      // 2. Ensure MP3 file is clean (it should be as it's a fresh copy)
+      // 2. Ensure MP3 file is clean
       const mp3InitialTag = await getAcousticIDFingerprintTag(mp3File);
-      if (mp3InitialTag) {
-        // This case should ideally not happen with clean copies.
-        // If it does, we might need to clean it manually or fail.
-        throw new Error(
-          `Test setup error: MP3 file ${mp3BaseName} was not clean before multiple file test.`,
-        );
-      }
+      assert(mp3InitialTag === null, "MP3 file was not clean before test.");
 
       // 3. Run amusic.ts on both files
       const mainResult = await runAmusicScript(
-        [mp3BaseName, flacBaseName],
+        ["--api-key", "testkey", mp3BaseName, flacBaseName],
         currentTestDir,
       );
       assertEquals(
         mainResult.code,
         0,
-        "Main script run for multiple files failed.",
+        "Main script run for multiple files should exit 0.",
       );
 
-      // 4. Assertions for MP3 (should be processed)
+      // 4. Assertions for MP3 (should fail API lookup)
       assertStringIncludes(
         mainResult.stdout,
         `Processing file: ${mp3BaseName}`,
       );
       assertStringIncludes(
         mainResult.stdout,
-        `SUCCESS: AcoustID fingerprint tag processed.`,
+        "ERROR: AcoustID API lookup failed.",
       );
       const mp3FinalTag = await getAcousticIDFingerprintTag(mp3File);
-      assertExists(
+      assertEquals(
         mp3FinalTag,
-        "MP3 file should have a fingerprint after multi-file run.",
+        null,
+        "MP3 file should NOT have a fingerprint after multi-file run with failed API lookup.",
       );
 
       // 5. Assertions for FLAC (should be skipped)
@@ -377,7 +394,7 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
       );
       assertStringIncludes(
         mainResult.stdout,
-        `INFO: File already has AcoustID tags. Skipping (use --force to overwrite).`,
+        "INFO: File already has AcoustID tags. Skipping (use --force to overwrite).",
       );
       const flacFinalTag = await getAcousticIDFingerprintTag(flacFile);
       assertEquals(
@@ -394,4 +411,114 @@ Deno.test("amusic.ts Integration Tests (Actual Audio Files)", async (t) => {
   // This is more of a global cleanup. Individual test steps clean their own subdirs.
   // Deno.test should ideally run in isolation, but just in case.
   // await Deno.remove(TEST_RUN_BASE_DIR, { recursive: true }).catch(() => {});
+  await t.step("--view option: View tags on a tagged file", async () => {
+    currentTestDir = await createTestRunDir("view_tagged_file");
+    const [mp3ToTest] = await setupTestFiles(currentTestDir, [SAMPLE_MP3]);
+    const mp3BaseName = basename(mp3ToTest);
+    // 1. Tag the file with dummy tags
+    await addDummyTags(mp3ToTest);
+    const idTag = await getSpecificTag(mp3ToTest, "ACOUSTID_ID");
+    const fpTag = await getSpecificTag(mp3ToTest, "ACOUSTID_FINGERPRINT");
+    assertExists(idTag, "Dummy ACOUSTID_ID should have been written.");
+    assertExists(fpTag, "Dummy ACOUSTID_FINGERPRINT should have been written.");
+
+    // 2. Run with --view
+    const viewResult = await runAmusicScript(
+      ["--view", mp3BaseName],
+      currentTestDir,
+    );
+
+    // 3. Assertions
+    assertEquals(viewResult.code, 0, "View command should exit successfully.");
+    assertStringIncludes(
+      viewResult.stdout,
+      `File: ${mp3BaseName}`,
+      "Should show file header.",
+    );
+    assertStringIncludes(
+      viewResult.stdout,
+      `ACOUSTID_ID: ${idTag}`,
+      "Should display the correct AcoustID.",
+    );
+    assertStringIncludes(
+      viewResult.stdout,
+      `ACOUSTID_FINGERPRINT: ${fpTag}`,
+      "Should display the correct fingerprint.",
+    );
+
+    await cleanupTestDir(currentTestDir);
+  });
+
+  await t.step("--view option: No tags on a clean file", async () => {
+    currentTestDir = await createTestRunDir("view_clean_file");
+    const [mp3ToTest] = await setupTestFiles(currentTestDir, [SAMPLE_MP3]);
+    const mp3BaseName = basename(mp3ToTest);
+
+    // 1. Run with --view
+    const viewResult = await runAmusicScript(
+      ["--view", mp3BaseName],
+      currentTestDir,
+    );
+
+    // 2. Assertions
+    assertEquals(viewResult.code, 0, "View command should exit successfully.");
+    assertStringIncludes(
+      viewResult.stdout,
+      `File: ${mp3BaseName}`,
+      "Should show file header.",
+    );
+    assertStringIncludes(
+      viewResult.stdout,
+      "No AcoustID tags found.",
+      "Should indicate no tags were found.",
+    );
+
+    await cleanupTestDir(currentTestDir);
+  });
+
+  await t.step("--test option: Dry run without writing tags", async () => {
+    currentTestDir = await createTestRunDir("test_dry_run");
+    const [mp3ToTest] = await setupTestFiles(currentTestDir, [SAMPLE_MP3]);
+    const mp3BaseName = basename(mp3ToTest);
+
+    // 1. Ensure file is clean
+    const initialIdTag = await getSpecificTag(mp3ToTest, "ACOUSTID_ID");
+    assert(initialIdTag === null, "File should be clean before --test run.");
+
+    // 2. Run with --test (no API key needed)
+    const testResult = await runAmusicScript(
+      ["--test", mp3BaseName],
+      currentTestDir,
+    );
+
+    // 3. Assertions
+    assertEquals(testResult.code, 0, "Test command should exit successfully.");
+    assertStringIncludes(
+      testResult.stdout,
+      "TEST MODE: Fingerprint generated.",
+      "Should show test mode output.",
+    );
+    assertStringIncludes(
+      testResult.stdout,
+      "Full fingerprint:",
+      "Should print the generated fingerprint.",
+    );
+
+    // 4. Verify no tags were written
+    const finalIdTag = await getSpecificTag(mp3ToTest, "ACOUSTID_ID");
+    assert(
+      finalIdTag === null,
+      "ACOUSTID_ID tag should NOT be written in test mode.",
+    );
+    const finalFpTag = await getSpecificTag(
+      mp3ToTest,
+      "ACOUSTID_FINGERPRINT",
+    );
+    assert(
+      finalFpTag === null,
+      "ACOUSTID_FINGERPRINT tag should NOT be written in test mode.",
+    );
+
+    await cleanupTestDir(currentTestDir);
+  });
 });

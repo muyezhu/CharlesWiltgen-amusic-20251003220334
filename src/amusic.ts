@@ -1,6 +1,6 @@
 // amusic.ts
 import { Command } from "cliffy/command/mod.ts";
-import { processAcoustIDTagging } from "./lib/acoustid.ts";
+import { getAcoustIDTags, processAcoustIDTagging } from "./lib/acoustid.ts";
 
 /**
  * Checks if a command is available in the system PATH.
@@ -42,16 +42,43 @@ if (import.meta.main) {
       { default: false },
     )
     .option(
+      "-v, --view",
+      "View existing AcoustID tags without processing.",
+      { default: false },
+    )
+    .option(
+      "-t, --test",
+      "Perform a test run without writing any tags to files.",
+      { default: false },
+    )
+    .option(
       "--api-key <key:string>",
       "AcoustID API key (required for lookups).",
     )
-    .arguments("<files:string...>")
+    .arguments("<files...:string>")
     .action(async (options, ...files) => {
       await ensureCommandExists("fpcalc");
       await ensureCommandExists("ffprobe");
       await ensureCommandExists("ffmpeg");
 
-      if (!options.apiKey) {
+      if (options.view) {
+        console.log("Viewing AcoustID tags...");
+        for (const file of files) {
+          console.log(`\nFile: ${file}`);
+          const tags = await getAcoustIDTags(file);
+          if (tags) {
+            console.log(`  ACOUSTID_ID: ${tags.ACOUSTID_ID}`);
+            console.log(
+              `  ACOUSTID_FINGERPRINT: ${tags.ACOUSTID_FINGERPRINT}`,
+            );
+          } else {
+            console.log("  No AcoustID tags found.");
+          }
+        }
+        Deno.exit(0);
+      }
+
+      if (!options.apiKey && !options.test) {
         console.error("Error: --api-key is required for AcoustID lookups.");
         console.error(
           "Please provide your AcoustID API key using the --api-key <key> option.",
@@ -61,7 +88,9 @@ if (import.meta.main) {
 
       if (!options.quiet) {
         console.log(`Processing ${files.length} file(s)...`);
-        console.log(`Using API Key: ${options.apiKey.substring(0, 5)}...`); // Show a portion for confirmation
+        if (options.apiKey) {
+          console.log(`Using API Key: ${options.apiKey.substring(0, 5)}...`); // Show a portion for confirmation
+        }
       }
 
       let processedCount = 0;
@@ -82,6 +111,7 @@ if (import.meta.main) {
             options.apiKey,
             options.force || false,
             options.quiet || false,
+            options.test,
           );
           switch (status) {
             case "processed":
